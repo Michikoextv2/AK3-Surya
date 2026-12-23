@@ -78,6 +78,71 @@ is_slot_device=0;
 ramdisk_compression=auto;
 patch_vbmeta_flag=auto;
 
+# Prompt to back up boot & dtbo before flashing (Vol UP = backup, Vol DOWN = skip)
+backup_prompt() {
+    local ev ans do_backup dest src ts
+    ui_print " "
+    ui_print "=============================="
+    ui_print " Backup boot & dtbo?"
+    ui_print "   Vol UP   : Backup now"
+    ui_print "   Vol DOWN : Skip backup"
+    ui_print "=============================="
+    do_backup=1
+    if [ -x /system/bin/getevent ]; then
+        ev=$(timeout 15 /system/bin/getevent -qlc 1 2>/dev/null | grep -E "KEY_VOLUME(UP|DOWN)" | head -n1)
+        case "$ev" in
+            *KEY_VOLUMEUP*)   do_backup=1;;
+            *KEY_VOLUMEDOWN*) do_backup=0;;
+            *) ui_print "No volume key detected, defaulting to backup...";;
+        esac
+    else
+        ui_print "getevent unavailable, defaulting to backup..."
+    fi
+    if [ "$do_backup" == "0" ]; then
+        ui_print "Skipping backup."
+        return
+    fi
+    ts=$(date +%Y%m%d-%H%M%S)
+    if [ -d /sdcard ]; then
+        dest="/sdcard/AK3-Backup-$ts"
+    elif [ -d /data/media/0 ]; then
+        dest="/data/media/0/AK3-Backup-$ts"
+    else
+        dest="/tmp/AK3-Backup-$ts"
+    fi
+    mkdir -p "$dest"
+    ui_print "Backing up to $dest ..."
+    for src in boot dtbo; do
+        dd if="/dev/block/bootdevice/by-name/$src" of="$dest/$src.img" 2>/dev/null
+        if [ $? == 0 -a -s "$dest/$src.img" ]; then
+            ui_print "  $src.img saved"
+        else
+            ui_print "  Failed to back up $src!"
+            rm -f "$dest/$src.img"
+        fi
+    done
+    sync
+    ui_print "Backup done: $dest"
+}
+
+# Clear dalvik-cache after flashing
+clear_dalvik_cache() {
+    local mnt
+    ui_print " "
+    ui_print "Clearing dalvik-cache..."
+    for mnt in /data /cache; do
+        if ! grep -q " $mnt " /proc/mounts; then
+            mount "$mnt" 2>/dev/null
+        fi
+        mount -o rw,remount "$mnt" 2>/dev/null
+        if [ -d "$mnt/dalvik-cache" ]; then
+            rm -rf "$mnt/dalvik-cache"/* 2>/dev/null
+            sync
+            ui_print "  Cleared $mnt/dalvik-cache"
+        fi
+    done
+}
+
 ## AnyKernel methods (DO NOT CHANGE)
 # import patching functions/variables - see for reference
 . tools/ak3-core.sh;
@@ -88,8 +153,10 @@ mv kernels/dtbo.img dtbo.img;
 mv kernels/Image.gz Image.gz;
 
 ## AnyKernel install
+backup_prompt;
 dump_boot;
 load_build_props;
 patch_legacy_bootargs;
 write_boot;
+clear_dalvik_cache;
 ## end install
